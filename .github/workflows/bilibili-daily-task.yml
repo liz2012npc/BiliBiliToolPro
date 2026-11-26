@@ -1,100 +1,97 @@
-# 每日任务
+# ============================================================
+# B 站每日任务 · GitHub Actions 版（针对 net10.0 代码重写）
+#
+# 原模板为什么必挂（2022 年写的，代码早已升级到 net10.0）：
+#   1. setup-dotnet 装的是 6.0.x，而 global.json 要求 SDK 10.0.300+
+#   2. pre-check 里 if: env.IsOpenDailyTask=='true'，但这个变量从未定义，
+#      pre-check 被跳过 → needs 它的 run-daily-task 永远 skipped
+#   3. echo "::set-output" 已被 GitHub 下线
+#   4. actions/checkout@v2、setup-dotnet@v1 已过时
+#
+# 前置条件：仓库 Secret COOKIESTR
+#   Settings → Secrets and variables → Actions → New repository secret
+# ============================================================
 
 name: bilibili-daily-task
 
-
 on:
   workflow_dispatch: # 手动触发
-  schedule: # 计划任务触发
-    - cron: '0 16 * * *' 
-    # cron表达式，时区是UTC时间，比我们早8小时，如上所表示的是每天0点0分（16+8=24点整）
-    # 建议每个人通过设置名称为 Production 的 GitHub Environments 来设定为自己的目标运行时间（详细设置方法见文档说明）
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/bilibili-daily-task.yml # 改本文件时自动试跑一次
+  schedule:
+    # UTC 时区 = 北京时间 - 8 小时。下面这行 = 北京时间 00:37。
+    # 故意避开整点：GitHub 定时任务在 :00 最拥堵，常延迟几十分钟。
+    - cron: '37 16 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bilibili-daily-task
+  cancel-in-progress: false
 
 env:
-  ASPNETCORE_ENVIRONMENT: ${{secrets.ENV}} # 运行环境
-  Ray_BiliBiliCookies__1: ${{secrets.COOKIESTR}}
-  Ray_BiliBiliCookies__2: ${{secrets.COOKIESTR2}}
-  Ray_BiliBiliCookies__3: ${{secrets.COOKIESTR3}}
-  # 推送：
-  Ray_Serilog__WriteTo__3__Args__botToken: ${{secrets.PUSHTGTOKEN}} # Telegram
-  Ray_Serilog__WriteTo__3__Args__chatId: ${{secrets.PUSHTGCHATID}}
-  Ray_Serilog__WriteTo__3__Args__restrictedToMinimumLevel: ${{secrets.PUSHTGLEVEL}}
-  Ray_Serilog__WriteTo__4__Args__webHookUrl: ${{secrets.PUSHWEIXINURL}} # 企业微信
-  Ray_Serilog__WriteTo__4__Args__restrictedToMinimumLevel: ${{secrets.PUSHWEIXINLEVEL}}
-  Ray_Serilog__WriteTo__5__Args__webHookUrl: ${{secrets.PUSHDINGURL}} # 钉钉
-  Ray_Serilog__WriteTo__5__Args__restrictedToMinimumLevel: ${{secrets.PUSHDINGLEVEL}}
-  Ray_Serilog__WriteTo__6__Args__scKey: ${{secrets.PUSHSCKEY}} # Server酱
-  Ray_Serilog__WriteTo__6__Args__turboScKey: ${{secrets.PUSHSERVERTSCKEY}}
-  Ray_Serilog__WriteTo__6__Args__restrictedToMinimumLevel: ${{secrets.PUSHSERVERLEVEL}}
-  Ray_Serilog__WriteTo__7__Args__sKey: ${{secrets.PUSHCOOLSKEY}} # 酷推
-  Ray_Serilog__WriteTo__7__Args__restrictedToMinimumLevel: ${{secrets.PUSHCOOLLEVEL}}
-  Ray_Serilog__WriteTo__8__Args__api: ${{secrets.PUSHOTHERAPI}} # 自定义api
-  Ray_Serilog__WriteTo__8__Args__placeholder: ${{secrets.PUSHOTHERPLACEHOLDER}}
-  Ray_Serilog__WriteTo__8__Args__bodyJsonTemplate: ${{secrets.PUSHOTHERBODYJSONTEMPLATE}}
-  Ray_Serilog__WriteTo__8__Args__restrictedToMinimumLevel: ${{secrets.PUSHOTHERLEVEL}}
-  Ray_Serilog__WriteTo__9__Args__token: ${{secrets.PUSHPLUSTOKEN}} # PushPlus
-  Ray_Serilog__WriteTo__9__Args__topic: ${{secrets.PUSHPLUSTOPIC}}
-  Ray_Serilog__WriteTo__9__Args__channel: ${{secrets.PUSHPLUSCHANNEL}}
-  Ray_Serilog__WriteTo__9__Args__webhook: ${{secrets.PUSHPLUSWEBHOOK}}
-  Ray_Serilog__WriteTo__9__Args__restrictedToMinimumLevel: ${{secrets.PUSHPLUSLEVEL}}
-  # 安全相关：
-  Ray_Security__IsSkipDailyTask: ${{secrets.ISSKIPDAILYTASK}}
-  Ray_Security__IntervalSecondsBetweenRequestApi: ${{secrets.INTERVALSECONDSBETWEENREQUESTAPI}}
-  Ray_Security__IntervalMethodTypes: ${{secrets.INTERVALMETHODTYPES}}
-  Ray_Security__UserAgent: ${{secrets.USERAGENT}}
-  Ray_Security__WebProxy: ${{secrets.WEBPROXY}}
-  Ray_Security__RandomSleepMaxMin: ${{secrets.RANDOMSLEEPMAXMIN}}
-  # 每日任务：
-  Ray_DailyTaskConfig__NumberOfCoins: ${{secrets.NUMBEROFCOINS}}
-  Ray_DailyTaskConfig__SaveCoinsWhenLv6: ${{secrets.SAVECOINSWHENLV6}}
-  Ray_DailyTaskConfig__SelectLike: ${{secrets.SELECTLIKE}}
-  Ray_DailyTaskConfig__SupportUpIds: ${{secrets.SUPPORTUPIDS}}
-  Ray_DailyTaskConfig__DayOfAutoCharge: ${{secrets.DAYOFAUTOCHARGE}}
-  Ray_DailyTaskConfig__AutoChargeUpId: ${{secrets.AUTOCHARGEUPID}}
-  Ray_DailyTaskConfig__ChargeComment: ${{secrets.CHARGECOMMENT}}
-  Ray_DailyTaskConfig__DayOfReceiveVipPrivilege: ${{secrets.DAYOFRECEIVEVIPPRIVILEGE}}
-  Ray_DailyTaskConfig__DayOfExchangeSilver2Coin: ${{secrets.DAYOFEXCHANGESILVER2COIN}}
-  Ray_DailyTaskConfig__DevicePlatform: ${{secrets.DEVICEPLATFORM}}
-  Ray_Serilog__WriteTo__0__Args__restrictedToMinimumLevel: ${{secrets.CONSOLELOGLEVEL}}
-  Ray_Serilog__WriteTo__0__Args__outputTemplate: ${{secrets.CONSOLELOGTEMPLATE}}         
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_ENVIRONMENT: Production
+  HUSKY: 0 # 跳过仓库的 husky 钩子，CI 不需要
 
 jobs:
-
-  pre-check:
+  daily-task:
+    name: Run daily task
     runs-on: ubuntu-latest
-    outputs:
-      result: ${{ steps.check.outputs.result }} # 不能直接传递secrets的值，否则会被skip，需要转一下
+    timeout-minutes: 30
+
+    env:
+      # ---- 账号 ----
+      # 只映射第 1 个账号。多账号再加 Ray_BiliBiliCookies__2 并配 Secret COOKIESTR2。
+      # 千万不要把没配的写成空值：空字符串会被当成一条非法 Cookie 直接抛异常。
+      Ray_BiliBiliCookies__1: ${{ secrets.COOKIESTR }}
+
+      # ---- 推送（可选，不填则该渠道自动跳过）----
+      # 只映射地址类参数。级别类参数（restrictedToMinimumLevel）留空会解析失败，
+      # 所以一律沿用 appsettings 里的默认值，不要往这里加。
+      Ray_Serilog__WriteTo__3__Args__botToken: ${{ secrets.PUSHTGTOKEN }} # Telegram
+      Ray_Serilog__WriteTo__3__Args__chatId: ${{ secrets.PUSHTGCHATID }}
+      Ray_Serilog__WriteTo__4__Args__webHookUrl: ${{ secrets.PUSHWEIXINURL }} # 企业微信
+      Ray_Serilog__WriteTo__5__Args__webHookUrl: ${{ secrets.PUSHDINGURL }} # 钉钉
+      Ray_Serilog__WriteTo__6__Args__turboScKey: ${{ secrets.PUSHSERVERTSCKEY }} # Server酱
+      Ray_Serilog__WriteTo__9__Args__token: ${{ secrets.PUSHPLUSTOKEN }} # PushPlus
+      Ray_Serilog__WriteTo__9__Args__topic: ${{ secrets.PUSHPLUSTOPIC }}
+
     steps:
-    - id: check
-      if: env.IsOpenDailyTask=='true'
-      run: |
-        echo "::set-output name=result::开启"
+      - name: Check secret COOKIESTR
+        env:
+          CK: ${{ secrets.COOKIESTR }}
+        run: |
+          if [ -z "$CK" ]; then
+            echo "::error::缺少 Secret COOKIESTR。到 Settings → Secrets and variables → Actions → New repository secret，Name 填 COOKIESTR，Secret 填 B 站网页版 Cookie 字符串。"
+            exit 1
+          fi
 
-  run-daily-task:
+      - name: Checkout
+        uses: actions/checkout@v7
 
-    runs-on: ubuntu-latest
-    environment: Production
-    needs: pre-check
-  
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+          # 不要开 cache：仓库用 Directory.Packages.props 集中管理版本，没有
+          # packages.lock.json，开了会直接报 "Dependencies lock file is not found"。
 
-    steps:
+      - name: Set timezone to Asia/Shanghai
+        run: sudo timedatectl set-timezone 'Asia/Shanghai'
 
-    # 设置服务器时区为东八区 
-    - name: Set time zone
-      run: sudo timedatectl set-timezone 'Asia/Shanghai'
+      - name: Build console
+        run: >
+          dotnet build src/Ray.BiliBiliTool.Console/Ray.BiliBiliTool.Console.csproj
+          --configuration Release --nologo
 
-    # 检出
-    - name: Checkout
-      uses: actions/checkout@v2
-      
-    # .Net 环境
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v1
-      with:
-        dotnet-version: 6.0.x
- 
-    # 测试运行
-    - name: Test APP
-      run: |
-        cd ./src/Ray.BiliBiliTool.Console
-        dotnet run --runTasks=Daily
+      - name: Run Daily task
+        working-directory: src/Ray.BiliBiliTool.Console
+        # --no-launch-profile：否则 launchSettings.json 会把环境改成 Development
+        run: >
+          dotnet run --configuration Release --no-build --no-launch-profile
+          -- --runTasks=Daily
