@@ -124,6 +124,13 @@ jobs:
           # 多账号依次加 __2 / __3，对应 Secret COOKIESTR2 / COOKIESTR3
           Ray_BiliBiliCookies__1: ${{ steps.ck.outputs.value }}
         # --no-launch-profile：否则 launchSettings.json 会把环境改成 Development
-        run: >
-          dotnet run --configuration Release --no-build --no-launch-profile
-          -- --runTasks=Daily
+        # 程序在任务失败时退出码仍为 0（异常被 BaseMultiAccountsAppService 吞掉），
+        # 所以这里额外扫日志，避免出现「绿的但其实没干成活」的假成功。
+        run: |
+          set -o pipefail
+          dotnet run --configuration Release --no-build --no-launch-profile \
+            -- --runTasks=Daily 2>&1 | tee daily-task.log
+          if grep -qE "FlowFailed|登录失败|程序异常终止|程序发生异常" daily-task.log; then
+            echo "::error::每日任务未成功：日志里出现 FlowFailed / 登录失败 / 程序异常，请查看上方日志。"
+            exit 1
+          fi
