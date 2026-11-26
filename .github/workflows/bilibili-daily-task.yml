@@ -8,6 +8,10 @@
 #   3. echo "::set-output" 已被 GitHub 下线
 #   4. actions/checkout@v2、setup-dotnet@v1 已过时
 #
+# 另外处理了上游的一个坑：CookieStrFactory.CkStrToDictionary 按 ';' 切分后
+# 逐段取 '='，遇到空段（Cookie 结尾多一个 ';' 或空格）会抛
+# "length ('-1') must be a non-negative value"。这里在传入前做归一化和校验。
+#
 # 前置条件：仓库 Secret COOKIESTR
 #   Settings → Secrets and variables → Actions → New repository secret
 # ============================================================
@@ -45,11 +49,6 @@ jobs:
     timeout-minutes: 30
 
     env:
-      # ---- 账号 ----
-      # 只映射第 1 个账号。多账号再加 Ray_BiliBiliCookies__2 并配 Secret COOKIESTR2。
-      # 千万不要把没配的写成空值：空字符串会被当成一条非法 Cookie 直接抛异常。
-      Ray_BiliBiliCookies__1: ${{ secrets.COOKIESTR }}
-
       # ---- 推送（可选，不填则该渠道自动跳过）----
       # 只映射地址类参数。级别类参数（restrictedToMinimumLevel）留空会解析失败，
       # 所以一律沿用 appsettings 里的默认值，不要往这里加。
@@ -62,14 +61,44 @@ jobs:
       Ray_Serilog__WriteTo__9__Args__topic: ${{ secrets.PUSHPLUSTOPIC }}
 
     steps:
-      - name: Check secret COOKIESTR
+      # Cookie 只在这里出现，归一化后通过 step 输出传给运行步骤
+      - name: Prepare cookie
+        id: ck
         env:
           CK: ${{ secrets.COOKIESTR }}
         run: |
-          if [ -z "$CK" ]; then
-            echo "::error::缺少 Secret COOKIESTR。到 Settings → Secrets and variables → Actions → New repository secret，Name 填 COOKIESTR，Secret 填 B 站网页版 Cookie 字符串。"
+          set -uo pipefail
+          if [ -z "${CK:-}" ]; then
+            echo "::error::仓库没有配置 Secret COOKIESTR。到 Settings → Secrets and variables → Actions → New repository secret 添加。"
             exit 1
           fi
+
+          # 归一化：去换行、合并多余分号、去掉首尾空白和末尾分号
+          norm=$(printf '%s' "$CK" | tr -d '\r\n' \
+                 | sed -e 's/;[[:space:]]*;*/;/g' \
+                       -e 's/^[[:space:]]*//' \
+                       -e 's/[;[:space:]]*$//')
+          echo "::add-mask::$norm"
+
+          missing=""
+          for k in SESSDATA bili_jct DedeUserID; do
+            printf '%s' "$norm" | grep -q "${k}=" || missing="$missing $k"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Cookie 里缺少必需字段：${missing}。请重新从浏览器获取 B 站网页版的完整 Cookie。"
+            exit 1
+          fi
+
+          bad=$(printf '%s' "$norm" | tr ';' '\n' \
+                | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+                | grep -v '=' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::Cookie 存在不含 '=' 的片段：${bad}"
+            exit 1
+          fi
+
+          echo "value=$norm" >> "$GITHUB_OUTPUT"
+          echo "Cookie 校验通过：长度 ${#norm}"
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -91,6 +120,9 @@ jobs:
 
       - name: Run Daily task
         working-directory: src/Ray.BiliBiliTool.Console
+        env:
+          # 多账号依次加 __2 / __3，对应 Secret COOKIESTR2 / COOKIESTR3
+          Ray_BiliBiliCookies__1: ${{ steps.ck.outputs.value }}
         # --no-launch-profile：否则 launchSettings.json 会把环境改成 Development
         run: >
           dotnet run --configuration Release --no-build --no-launch-profile
