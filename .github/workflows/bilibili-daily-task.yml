@@ -13,7 +13,7 @@
 # v3 相对 v2 的改动：
 #   1. 新增「Cookie 体检」：先打 B 站 nav 接口确认 isLogin=true 再干活，
 #      失效直接在第一步写明原因，不再让你对着 30 秒的红色发呆
-#   2. 运行加硬超时 timeout 12m：程序卡在网络请求上也不会吃掉 20 分钟
+#   2. 运行加硬超时 timeout 6m：程序卡在网络请求上也不会吃掉 10 分钟
 #   3. 失败原因自动写进运行摘要，并在仓库开 issue 提醒你换 Cookie，
 #      成功后自动把 issue 关掉 → 你不用天天看，它有事才找你
 #   4. 去掉没用的推送环境变量（配置项默认就是空，多传反而增加异常面）
@@ -47,14 +47,14 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   DOTNET_ENVIRONMENT: Production
   HUSKY: 0
-  # 任务允许的最长运行时间（分钟）。正常 3~10 分钟，超过就是卡住了。
-  RUN_TIMEOUT_MIN: '12'
+  # 任务允许的最长运行时间（分钟）。正常几分钟，超过 6 分钟视为卡住。
+  RUN_TIMEOUT_MIN: '6'
 
 jobs:
   daily-task:
     name: Run daily task
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # 兜底：任何情况下 20 分钟必结束（v2 是 30 分钟）
+    timeout-minutes: 10 # 兜底：任何情况下 10 分钟必结束（v2 是 30 分钟）
 
     steps:
       # ---------- 1. Cookie 归一化 + 字段完整度 ----------
