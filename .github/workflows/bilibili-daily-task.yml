@@ -134,7 +134,6 @@ jobs:
           except Exception as e:
               print('::error::无法解析 B 站返回内容（网络或接口异常）:', e)
               open('ck_state.txt','w').write('network')
-              raise SystemExit(1)
           data = d.get('data') or {}
           print('code=', d.get('code'), 'message=', d.get('message'))
           print('isLogin=', data.get('isLogin'), 'uname=', data.get('uname'))
@@ -144,7 +143,6 @@ jobs:
           else:
               open('ck_state.txt','w').write('dead')
               print('::error::Cookie 已失效（B 站返回 %s %s）。请重新获取 Cookie 并更新 Secret COOKIESTR。' % (d.get('code'), d.get('message')))
-              raise SystemExit(1)
           PY
           state=$(cat ck_state.txt 2>/dev/null || echo unknown)
           echo "state=$state" >> "$GITHUB_OUTPUT"
@@ -253,9 +251,17 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+          # 本仓库若关闭了 Issues，gh 会直接报错让整个步骤失败。
+          # 先探测，关闭时只写运行摘要、不打扰（失败原因已经写进去了）。
+          issues_enabled=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.has_issues' 2>/dev/null || echo false)
+          if [ "$issues_enabled" != "true" ]; then
+            echo "（本仓库未开启 Issues，跳过自动提醒；失败原因已写入运行摘要）"
+            exit 0
+          fi
+
           # 成功 → 关掉历史告警；失败 → 开 issue（已存在则不重复开）
           if [ "$verdict" = "success" ]; then
-            open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search 'B站每日任务失败 in:title' --json number --jq '.[].number')
+            open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search 'B站每日任务失败 in:title' --json number --jq '.[].number' 2>/dev/null || true)
             for n in $open; do gh issue close "$n" --repo "$GITHUB_REPOSITORY" --comment "本次运行已恢复正常，自动关闭。" || true; done
             exit 0
           fi
@@ -279,7 +285,7 @@ jobs:
           </details>
           EOF
 
-          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search 'B站每日任务失败 in:title' --json number --jq '.[0].number')
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search 'B站每日任务失败 in:title' --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file issue_body.md || true
           else
