@@ -264,20 +264,20 @@ jobs:
           if [ "$JOB_STATUS" = "cancelled" ]; then exit 0; fi
 
           cat > issue_body.md <<EOF
-本次运行失败：**${reason}**
-
-处理办法：${action}
-
-运行记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
-
-<details><summary>日志末尾</summary>
-
-<pre><code>
-$( [ -f "$logfile" ] && grep -E "ERR|FTL|FlowFailed" "$logfile" | tail -20 || echo '（无日志）')
-</code></pre>
-
-</details>
-EOF
+          本次运行失败：**${reason}**
+          
+          处理办法：${action}
+          
+          运行记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          
+          <details><summary>日志末尾</summary>
+          
+          <pre><code>
+          $( [ -f "$logfile" ] && grep -E "ERR|FTL|FlowFailed" "$logfile" | tail -20 || echo '（无日志）')
+          </code></pre>
+          
+          </details>
+          EOF
 
           existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search 'B站每日任务失败 in:title' --json number --jq '.[0].number')
           if [ -n "$existing" ]; then
