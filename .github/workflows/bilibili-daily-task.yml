@@ -1,36 +1,42 @@
 # ============================================================
-# B 站每日任务 · GitHub Actions 版（针对 net10.0 代码重写）
+# B 站每日任务 · GitHub Actions 版（v3）
 #
-# 原模板为什么必挂（2022 年写的，代码早已升级到 net10.0）：
-#   1. setup-dotnet 装的是 6.0.x，而 global.json 要求 SDK 10.0.300+
-#   2. pre-check 里 if: env.IsOpenDailyTask=='true'，但这个变量从未定义，
-#      pre-check 被跳过 → needs 它的 run-daily-task 永远 skipped
-#   3. echo "::set-output" 已被 GitHub 下线
-#   4. actions/checkout@v2、setup-dotnet@v1 已过时
+# 历史教训（每一次失败都记在这里，避免重犯）：
+#   v1: 用了 2022 年的老模板 → setup-dotnet 装 6.0.x（代码要 10.0.x）、
+#       pre-check 依赖从未定义的 IsOpenDailyTask → 主 job 永远 skipped、
+#       ::set-output 已下线。
+#   v2: 修好了构建，但有两个隐藏问题：
+#       a. 程序任务失败时退出码仍是 0 → 绿色假成功（已用日志扫描解决）
+#       b. B 站会在你换设备/异地登录/长时间未用时主动作废 SESSDATA，
+#          而仓库不会告诉你 → 之后每次运行都 30 秒红一次，看不明白为什么
 #
-# 另外处理了上游的一个坑：CookieStrFactory.CkStrToDictionary 按 ';' 切分后
-# 逐段取 '='，遇到空段（Cookie 结尾多一个 ';' 或空格）会抛
-# "length ('-1') must be a non-negative value"。这里在传入前做归一化和校验。
+# v3 相对 v2 的改动：
+#   1. 新增「Cookie 体检」：先打 B 站 nav 接口确认 isLogin=true 再干活，
+#      失效直接在第一步写明原因，不再让你对着 30 秒的红色发呆
+#   2. 运行加硬超时 timeout 12m：程序卡在网络请求上也不会吃掉 20 分钟
+#   3. 失败原因自动写进运行摘要，并在仓库开 issue 提醒你换 Cookie，
+#      成功后自动把 issue 关掉 → 你不用天天看，它有事才找你
+#   4. 去掉没用的推送环境变量（配置项默认就是空，多传反而增加异常面）
 #
-# 前置条件：仓库 Secret COOKIESTR
-#   Settings → Secrets and variables → Actions → New repository secret
+# 前置条件：仓库 Secret COOKIESTR（格式：SESSDATA=...; bili_jct=...; DedeUserID=...）
 # ============================================================
 
 name: bilibili-daily-task
 
 on:
-  workflow_dispatch: # 手动触发
+  workflow_dispatch: # 手动触发：Actions 页面 → 本 workflow → Run workflow
   push:
     branches: [main]
     paths:
       - .github/workflows/bilibili-daily-task.yml # 改本文件时自动试跑一次
   schedule:
-    # UTC 时区 = 北京时间 - 8 小时。下面这行 = 北京时间 00:37。
-    # 故意避开整点：GitHub 定时任务在 :00 最拥堵，常延迟几十分钟。
+    # UTC = 北京时间 - 8。这里 = 北京时间 00:37。
+    # 刻意避开整点：GitHub 定时任务在 :00 最拥堵，经常延迟几十分钟。
     - cron: '37 16 * * *'
 
 permissions:
   contents: read
+  issues: write # 失败时自动开 issue 提醒换 Cookie
 
 concurrency:
   group: bilibili-daily-task
@@ -40,28 +46,18 @@ env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   DOTNET_ENVIRONMENT: Production
-  HUSKY: 0 # 跳过仓库的 husky 钩子，CI 不需要
+  HUSKY: 0
+  # 任务允许的最长运行时间（分钟）。正常 3~10 分钟，超过就是卡住了。
+  RUN_TIMEOUT_MIN: '12'
 
 jobs:
   daily-task:
     name: Run daily task
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    env:
-      # ---- 推送（可选，不填则该渠道自动跳过）----
-      # 只映射地址类参数。级别类参数（restrictedToMinimumLevel）留空会解析失败，
-      # 所以一律沿用 appsettings 里的默认值，不要往这里加。
-      Ray_Serilog__WriteTo__3__Args__botToken: ${{ secrets.PUSHTGTOKEN }} # Telegram
-      Ray_Serilog__WriteTo__3__Args__chatId: ${{ secrets.PUSHTGCHATID }}
-      Ray_Serilog__WriteTo__4__Args__webHookUrl: ${{ secrets.PUSHWEIXINURL }} # 企业微信
-      Ray_Serilog__WriteTo__5__Args__webHookUrl: ${{ secrets.PUSHDINGURL }} # 钉钉
-      Ray_Serilog__WriteTo__6__Args__turboScKey: ${{ secrets.PUSHSERVERTSCKEY }} # Server酱
-      Ray_Serilog__WriteTo__9__Args__token: ${{ secrets.PUSHPLUSTOKEN }} # PushPlus
-      Ray_Serilog__WriteTo__9__Args__topic: ${{ secrets.PUSHPLUSTOPIC }}
+    timeout-minutes: 20 # 兜底：任何情况下 20 分钟必结束（v2 是 30 分钟）
 
     steps:
-      # Cookie 只在这里出现，归一化后通过 step 输出传给运行步骤
+      # ---------- 1. Cookie 归一化 + 字段完整度 ----------
       - name: Prepare cookie
         id: ck
         env:
@@ -69,11 +65,14 @@ jobs:
         run: |
           set -uo pipefail
           if [ -z "${CK:-}" ]; then
-            echo "::error::仓库没有配置 Secret COOKIESTR。到 Settings → Secrets and variables → Actions → New repository secret 添加。"
+            echo "::error::仓库没有配置 Secret COOKIESTR。Settings → Secrets and variables → Actions → New repository secret，Name 填 COOKIESTR。"
+            echo "ck_state=missing" >> "$GITHUB_OUTPUT"
             exit 1
           fi
 
-          # 归一化：去换行、合并多余分号、去掉首尾空白和末尾分号
+          # 归一化：去换行、合并多余分号、去掉首尾空白与末尾分号。
+          # 程序自身的 CookieStrFactory 遇到空段会抛
+          # "length ('-1') must be a non-negative value"（上游 bug），这里先修掉。
           norm=$(printf '%s' "$CK" | tr -d '\r\n' \
                  | sed -e 's/;[[:space:]]*;*/;/g' \
                        -e 's/^[[:space:]]*//' \
@@ -85,7 +84,8 @@ jobs:
             printf '%s' "$norm" | grep -q "${k}=" || missing="$missing $k"
           done
           if [ -n "$missing" ]; then
-            echo "::error::Cookie 里缺少必需字段：${missing}。请重新从浏览器获取 B 站网页版的完整 Cookie。"
+            echo "::error::Cookie 里缺少必需字段：${missing}。请重新从浏览器复制完整 Cookie。"
+            echo "ck_state=incomplete" >> "$GITHUB_OUTPUT"
             exit 1
           fi
 
@@ -94,11 +94,13 @@ jobs:
                 | grep -v '=' || true)
           if [ -n "$bad" ]; then
             echo "::error::Cookie 存在不含 '=' 的片段：${bad}"
+            echo "ck_state=malformed" >> "$GITHUB_OUTPUT"
             exit 1
           fi
 
           echo "value=$norm" >> "$GITHUB_OUTPUT"
-          echo "Cookie 校验通过：长度 ${#norm}"
+          echo "ck_state=ok" >> "$GITHUB_OUTPUT"
+          echo "Cookie 格式校验通过（长度 ${#norm}）"
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -107,30 +109,179 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
-          # 不要开 cache：仓库用 Directory.Packages.props 集中管理版本，没有
-          # packages.lock.json，开了会直接报 "Dependencies lock file is not found"。
+          # 不要开 cache：仓库用 Directory.Packages.props 集中管理版本，
+          # 没有 packages.lock.json，开了会报 "Dependencies lock file is not found"。
 
       - name: Set timezone to Asia/Shanghai
         run: sudo timedatectl set-timezone 'Asia/Shanghai'
+
+      # ---------- 2. Cookie 体检（v3 新增的核心一步）----------
+      - name: Verify cookie is alive
+        id: alive
+        env:
+          CK: ${{ steps.ck.outputs.value }}
+        run: |
+          set -uo pipefail
+          UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+          code=$(curl -s --max-time 30 -H "Cookie: $CK" -H "User-Agent: $UA" \
+                 -H 'Referer: https://www.bilibili.com/' \
+                 'https://api.bilibili.com/x/web-interface/nav' -o nav.json -w '%{http_code}' || echo 000)
+          echo "nav http=$code"
+          python3 - <<'PY'
+          import json
+          try:
+              d = json.load(open('nav.json', encoding='utf-8'))
+          except Exception as e:
+              print('::error::无法解析 B 站返回内容（网络或接口异常）:', e)
+              open('ck_state.txt','w').write('network')
+              raise SystemExit(1)
+          data = d.get('data') or {}
+          print('code=', d.get('code'), 'message=', d.get('message'))
+          print('isLogin=', data.get('isLogin'), 'uname=', data.get('uname'))
+          if data.get('isLogin') is True:
+              open('ck_state.txt','w').write('ok')
+              print('COOKIE_ALIVE uname=%s mid=%s coins=%s' % (data.get('uname'), data.get('mid'), data.get('money')))
+          else:
+              open('ck_state.txt','w').write('dead')
+              print('::error::Cookie 已失效（B 站返回 %s %s）。请重新获取 Cookie 并更新 Secret COOKIESTR。' % (d.get('code'), d.get('message')))
+              raise SystemExit(1)
+          PY
+          state=$(cat ck_state.txt 2>/dev/null || echo unknown)
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          if [ "$state" != "ok" ]; then
+            exit 1
+          fi
 
       - name: Build console
         run: >
           dotnet build src/Ray.BiliBiliTool.Console/Ray.BiliBiliTool.Console.csproj
           --configuration Release --nologo
 
+      # ---------- 3. 跑任务（带硬超时 + 日志落盘）----------
       - name: Run Daily task
+        id: run
         working-directory: src/Ray.BiliBiliTool.Console
         env:
-          # 多账号依次加 __2 / __3，对应 Secret COOKIESTR2 / COOKIESTR3
+          # 只映射第 1 个账号；多账号再加 Ray_BiliBiliCookies__2 并配 COOKIESTR2。
           Ray_BiliBiliCookies__1: ${{ steps.ck.outputs.value }}
-        # --no-launch-profile：否则 launchSettings.json 会把环境改成 Development
-        # 程序在任务失败时退出码仍为 0（异常被 BaseMultiAccountsAppService 吞掉），
-        # 所以这里额外扫日志，避免出现「绿的但其实没干成活」的假成功。
+        # 程序在任务失败时退出码仍为 0（异常被吞），所以除了退出码还要扫日志。
+        # timeout 用 SIGTERM→30s 后 SIGKILL，避免网络请求挂死拖满整轮。
         run: |
           set -o pipefail
-          dotnet run --configuration Release --no-build --no-launch-profile \
+          timeout --signal=TERM --kill-after=30s "${RUN_TIMEOUT_MIN}m" \
+            dotnet run --configuration Release --no-build --no-launch-profile \
             -- --runTasks=Daily 2>&1 | tee daily-task.log
-          if grep -qE "FlowFailed|登录失败|程序异常终止|程序发生异常" daily-task.log; then
-            echo "::error::每日任务未成功：日志里出现 FlowFailed / 登录失败 / 程序异常，请查看上方日志。"
+          rc=${PIPESTATUS[0]}
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+
+          if [ "$rc" = "124" ]; then
+            echo "::error::任务运行超过 ${RUN_TIMEOUT_MIN} 分钟被强制结束（程序卡在网络请求上，或 B 站对该出口 IP 有风控）。"
+            echo "verdict=timeout" >> "$GITHUB_OUTPUT"
             exit 1
+          fi
+          if grep -qE "登录失败|账号未登录|isLogin=False" daily-task.log; then
+            echo "::error::B 站判定 Cookie 未登录 —— Secret COOKIESTR 已失效，请更新。"
+            echo "verdict=cookie" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if grep -qE "FlowFailed|程序发生异常|程序异常终止" daily-task.log; then
+            echo "::error::每日任务执行失败（日志出现 FlowFailed / 程序异常），详情见下方日志。"
+            echo "verdict=failed" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "verdict=success" >> "$GITHUB_OUTPUT"
+
+      # ---------- 4. 汇总 + 自动提醒（无论成败都跑）----------
+      - name: Report
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOB_STATUS: ${{ job.status }}
+          CK_STATE: ${{ steps.ck.outputs.ck_state }}
+          ALIVE: ${{ steps.alive.outputs.state }}
+          VERDICT: ${{ steps.run.outputs.verdict }}
+          EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+        run: |
+          set -uo pipefail
+          logfile=src/Ray.BiliBiliTool.Console/daily-task.log
+
+          # 判定失败类型，给出能直接照做的一句话
+          verdict="${VERDICT:-}"
+          reason=""
+          action=""
+          case "${CK_STATE:-}" in
+            missing)    reason="仓库没有 Secret COOKIESTR"; action="Settings → Secrets and variables → Actions → New repository secret，Name 填 COOKIESTR";;
+            incomplete) reason="Cookie 缺少必需字段"; action="重新复制完整 Cookie（需包含 SESSDATA、bili_jct、DedeUserID）";;
+            malformed)  reason="Cookie 格式异常（存在不含 = 的片段）"; action="重新复制完整 Cookie，注意结尾不要多分号";;
+          esac
+          if [ -z "$reason" ] && [ "${ALIVE:-}" = "dead" ]; then
+            reason="Cookie 已失效（B 站判定未登录）"
+            action="打开 bilibili.com 确认登录状态，重新抓 Cookie，更新 Secret COOKIESTR 的值"
+          fi
+          if [ -z "$reason" ]; then
+            case "$verdict" in
+              timeout) reason="任务运行超时被强制结束"; action="看下面日志最后几行，通常是网络请求卡住或 B 站风控海外 IP";;
+              cookie)  reason="B 站判定 Cookie 未登录"; action="更新 Secret COOKIESTR";;
+              failed)  reason="每日任务执行失败"; action="看下面日志里的 ERR 行";;
+              success) reason="";;
+              *)       reason="运行中断（可能被取消或前置步骤失败）"; action="看下面日志";;
+            esac
+          fi
+
+          {
+            echo "## B 站每日任务结果"
+            echo
+            if [ "$verdict" = "success" ]; then
+              echo "✅ **成功**：观看 / 分享 / 投币等任务已执行。"
+            else
+              echo "❌ **失败**：${reason}"
+              echo
+              echo "👉 处理：${action}"
+            fi
+            echo
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 结论 | ${verdict:-unknown} |"
+            echo "| 退出码 | ${EXIT_CODE:-N/A} |"
+            echo "| Cookie 体检 | ${ALIVE:-skipped} |"
+            echo
+            if [ -f "$logfile" ]; then
+              echo "### 日志末尾"
+              echo '```'
+              grep -E "INF|WRN|ERR|FTL" "$logfile" | tail -40 || tail -40 "$logfile"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # 成功 → 关掉历史告警；失败 → 开 issue（已存在则不重复开）
+          if [ "$verdict" = "success" ]; then
+            open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search 'B站每日任务失败 in:title' --json number --jq '.[].number')
+            for n in $open; do gh issue close "$n" --repo "$GITHUB_REPOSITORY" --comment "本次运行已恢复正常，自动关闭。" || true; done
+            exit 0
+          fi
+
+          # 被手动取消的情况不打扰
+          if [ "$JOB_STATUS" = "cancelled" ]; then exit 0; fi
+
+          cat > issue_body.md <<EOF
+本次运行失败：**${reason}**
+
+处理办法：${action}
+
+运行记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+<details><summary>日志末尾</summary>
+
+<pre><code>
+$( [ -f "$logfile" ] && grep -E "ERR|FTL|FlowFailed" "$logfile" | tail -20 || echo '（无日志）')
+</code></pre>
+
+</details>
+EOF
+
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search 'B站每日任务失败 in:title' --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file issue_body.md || true
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "B站每日任务失败：${reason}" --body-file issue_body.md || true
           fi
